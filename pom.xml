@@ -107,7 +107,7 @@
             <plugin>
                 <groupId>org.sonarsource.scanner.maven</groupId>
                 <artifactId>sonar-maven-plugin</artifactId>
-                <version>5.1.0.4751</version>
+                <version>5.9.0.7382</version>
             </plugin>
 
             <!-- Cobertura: el build falla si baja del minimo definido (politica de calidad) -->
