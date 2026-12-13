@@ -1,12 +1,13 @@
 name: CI/CD ms-vehiculos
 
 # Se dispara en cada push a develop y en cada pull request a main (IE9).
+# Tambien en los PR a develop: develop esta protegida y pide estos checks.
 # El push a main ademas despliega a produccion (job deploy-ecs).
 on:
   push:
     branches: [main, develop]
   pull_request:
-    branches: [main]
+    branches: [main, develop]
 
 permissions:
   contents: read
