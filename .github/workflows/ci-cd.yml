@@ -1,10 +1,13 @@
 name: CI/CD ms-vehiculos
 
+# Se dispara en cada push a develop y en cada pull request a main (IE9).
+# Tambien en los PR a develop: develop esta protegida y pide estos checks.
+# El push a main ademas despliega a produccion (job deploy-ecs).
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
-    branches: [main]
+    branches: [main, develop]
 
 permissions:
   contents: read
@@ -42,7 +45,39 @@ jobs:
           name: jacoco-csv
           path: jacoco.csv
 
-  # 1b) Analisis de calidad de codigo con SonarCloud (quality gate: falla si no cumple)
+  # 1b) Pruebas unitarias DENTRO del contenedor (etapa test del Dockerfile) (IE7).
+  # Corre ./mvnw verify adentro de la imagen con el mismo JDK que construye la
+  # app: si un test falla, esta etapa falla y el pipeline se corta.
+  pruebas-contenedor:
+    name: Pruebas dentro del contenedor
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v3
+      - name: Correr los tests en la etapa test del Dockerfile
+        run: docker buildx build --target reporte-tests --output type=local,dest=reportes .
+      - name: Publicar reportes como artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: reporte-tests-contenedor
+          path: reportes
+
+  # 1c) Escaneo de secretos en el historial del repo (IE8).
+  # La config (.gitleaks.toml) extiende las reglas por defecto y solo permite
+  # un falso positivo documentado. Cualquier secreto real frena el pipeline.
+  gitleaks:
+    name: Escaneo de secretos (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: gitleaks sobre todo el historial
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest \
+            detect --source /repo --config /repo/.gitleaks.toml --no-banner
+
+  # 1d) Analisis de calidad de codigo con SonarCloud (quality gate: falla si no cumple)
   sonar:
     name: SonarCloud (calidad)
     runs-on: ubuntu-latest
@@ -90,11 +125,47 @@ jobs:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         run: snyk code test --severity-threshold=high
 
-  # 3) Build de imagen, escaneo de la imagen y publicacion en GHCR
+  # 2b) Pruebas de aceptacion: se levanta la app de verdad (app + MySQL con
+  # compose) y se golpea la API con scripts/pruebas-aceptacion.sh (IE13).
+  # Tienen que pasar antes de desplegar a produccion.
+  aceptacion:
+    name: Pruebas de aceptacion
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v3
+      - name: Construir la imagen runtime de este commit
+        run: docker buildx build --target runtime --load -t ms-vehiculos:aceptacion --build-arg GIT_SHA=${{ github.sha }} .
+      - name: Levantar app + MySQL con compose
+        run: >
+          IMAGE=ms-vehiculos:aceptacion GIT_SHA=${{ github.sha }}
+          DB_USERNAME=vehiculos DB_PASSWORD=vehiculos DB_ROOT_PASSWORD=root
+          docker compose up -d
+      - name: Esperar que la app este sana
+        run: |
+          for i in $(seq 1 60); do
+            if curl -sf http://localhost:9004/actuator/health >/dev/null; then
+              echo "la app quedo sana (intento $i)"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "la app no quedo sana a tiempo, logs de la app:"
+          docker compose logs --tail 60 app
+          exit 1
+      - name: Correr las pruebas de aceptacion
+        run: ./scripts/pruebas-aceptacion.sh http://localhost:9004 "$GITHUB_SHA"
+      - name: Bajar los contenedores
+        if: always()
+        run: docker compose down -v --remove-orphans
+
+  # 3) Build de la imagen, escaneo con Trivy y publicacion (IE7).
+  # Solo llega aca si tests, pruebas en contenedor, gitleaks, SonarCloud y Snyk
+  # pasaron: la imagen se publica SI las pruebas fueron exitosas.
   build-image:
     name: Build y publicacion de imagen
     runs-on: ubuntu-latest
-    needs: [test, security, sonar]
+    needs: [test, pruebas-contenedor, gitleaks, security, sonar]
     permissions:
       contents: read
       packages: write
@@ -104,7 +175,11 @@ jobs:
       - uses: actions/checkout@v7
       - name: Nombre de imagen (en minusculas)
         id: vars
-        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ms-vehiculos" >> "$GITHUB_OUTPUT"
+        env:
+          DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ms-vehiculos" >> "$GITHUB_OUTPUT"
+          echo "dockerhub=$DOCKERHUB_USER/ms-vehiculos" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
       - name: Build local de la imagen
         uses: docker/build-push-action@v6
@@ -129,7 +204,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Publicar imagen (tags SHA y latest)
+      - name: Publicar imagen en GHCR (tags SHA y latest)
         if: github.event_name == 'push'
         uses: docker/build-push-action@v6
         with:
@@ -140,14 +215,35 @@ jobs:
             ${{ steps.vars.outputs.image }}:latest
           build-args: GIT_SHA=${{ github.sha }}
           cache-from: type=gha
+      - name: Login en Docker Hub
+        if: github.event_name == 'push'
+        uses: docker/login-action@v4
+        with:
+          registry: docker.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Publicar imagen en Docker Hub (tags SHA y latest)
+        if: github.event_name == 'push'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ steps.vars.outputs.dockerhub }}:${{ github.sha }}
+            ${{ steps.vars.outputs.dockerhub }}:latest
+          build-args: GIT_SHA=${{ github.sha }}
+          cache-from: type=gha
 
-  # 4) Despliegue automatico en Amazon ECS (Fargate), con rollback si falla
+  # 4) Despliegue automatico en Amazon ECS (Fargate) (IE9).
+  # Corre despues de las pruebas de aceptacion y usa el environment production,
+  # que pide aprobacion humana antes de soltar el despliegue (IE13).
+  # Si el despliegue falla, ECS revierte solo (circuit breaker).
   deploy-ecs:
     name: Despliegue en ECS (AWS)
     runs-on: ubuntu-latest
-    needs: build-image
+    needs: [build-image, aceptacion]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    environment: staging
+    environment: production
     permissions:
       contents: read
     env:
@@ -156,6 +252,8 @@ jobs:
       ECS_SERVICE: ms-vehiculos-svc
       IMAGE: ${{ needs.build-image.outputs.image }}:${{ github.sha }}
     steps:
+      - name: Marcar el inicio del despliegue
+        run: echo "INICIO=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
       - name: Descargar cobertura del job de tests
         uses: actions/download-artifact@v4
@@ -237,6 +335,27 @@ jobs:
             sleep 15
           done
           echo "Tiempo agotado esperando COMPLETED"; exit 1
+      - name: Configurar autoscaling del servicio (IE8)
+        run: |
+          # Escala entre 1 y 4 tareas segun CPU (objetivo 60%). Se hace al final
+          # porque necesita el servicio ya creado. Si el Learner Lab bloquea el
+          # IAM del autoscaling, se anota y el despliegue no se cae por eso.
+          if ! aws application-autoscaling register-scalable-target \
+            --service-namespace ecs --resource-id service/$ECS_CLUSTER/$ECS_SERVICE \
+            --scalable-dimension ecs:service:DesiredCount \
+            --min-capacity 1 --max-capacity 4 \
+            --role-arn "${{ secrets.LAB_ROLE_ARN }}"; then
+            echo "AVISO: el lab bloqueo register-scalable-target, queda en DesiredCount fijo"
+            exit 0
+          fi
+          aws application-autoscaling put-scaling-policy \
+            --service-namespace ecs --resource-id service/$ECS_CLUSTER/$ECS_SERVICE \
+            --scalable-dimension ecs:service:DesiredCount \
+            --policy-name ms-vehiculos-cpu-target \
+            --policy-type TargetTrackingScaling \
+            --target-tracking-scaling-policy-configuration \
+            '{"TargetValue":60.0,"PredefinedMetricSpecification":{"PredefinedMetricType":"ECSServiceAverageCPUUtilization"},"ScaleInCooldown":60,"ScaleOutCooldown":60}'
+          echo "Autoscaling configurado: 1 a 4 tareas segun CPU (objetivo 60%)"
       - name: Crear alarma de errores del servicio (IE1)
         run: |
           aws cloudwatch put-metric-alarm \
@@ -275,11 +394,8 @@ jobs:
           JEOF
           )
           echo "Cobertura: $COVERAGE_PCT%"
-          INICIO=$(date +%s)
-          sleep 2
-          AHORA=$(date +%s)
-          SEG=$((AHORA - INICIO))
-          [ "$SEG" -lt 0 ] && SEG=0
+          # segundos desde el primer paso de este job hasta que el servicio quedo estable
+          SEG=$(( $(date +%s) - INICIO ))
           aws cloudwatch put-metric-data --namespace "DOY0101/ms-vehiculos" \
             --metric-data \
               MetricName=CoberturaPruebas,Value=$COVERAGE_PCT,Unit=Percent \
@@ -294,7 +410,7 @@ jobs:
   alert:
     name: Alerta de fallo
     runs-on: ubuntu-latest
-    needs: [test, security, build-image, deploy-ecs]
+    needs: [test, pruebas-contenedor, gitleaks, security, sonar, aceptacion, build-image, deploy-ecs]
     if: failure() && github.ref == 'refs/heads/main'
     permissions:
       issues: write
