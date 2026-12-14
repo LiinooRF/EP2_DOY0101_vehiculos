@@ -1,5 +1,5 @@
 # ---------- Etapa 1: build ----------
-FROM eclipse-temurin:21-jdk-alpine AS build
+FROM eclipse-temurin:25-jdk-alpine AS build
 WORKDIR /workspace
 
 # Se copia primero lo que cambia poco para aprovechar la cache de capas
@@ -24,7 +24,7 @@ COPY --from=test /workspace/target/site/jacoco/ /jacoco/
 COPY --from=test /workspace/target/surefire-reports/ /surefire/
 
 # ---------- Etapa final: runtime ----------
-FROM eclipse-temurin:21-jre-alpine AS runtime
+FROM eclipse-temurin:25-jre-alpine AS runtime
 WORKDIR /app
 
 # Actualiza los paquetes del sistema para incorporar parches de seguridad (p. ej. brotli-libs)
