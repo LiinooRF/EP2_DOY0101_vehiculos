@@ -259,7 +259,7 @@ jobs:
           echo "IMAGE=$DOCKERHUB_USER/ms-vehiculos:${GITHUB_SHA}" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
       - name: Descargar cobertura del job de tests
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: jacoco-csv
       - name: Credenciales de AWS (Learner Lab)
