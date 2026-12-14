@@ -250,10 +250,13 @@ jobs:
       AWS_REGION: us-east-1
       ECS_CLUSTER: doy0101-ecs
       ECS_SERVICE: ms-vehiculos-svc
-      IMAGE: ${{ needs.build-image.outputs.image }}:${{ github.sha }}
     steps:
-      - name: Marcar el inicio del despliegue
-        run: echo "INICIO=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Calcular la imagen del commit y marcar el inicio
+        env:
+          DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          echo "INICIO=$(date +%s)" >> "$GITHUB_ENV"
+          echo "IMAGE=$DOCKERHUB_USER/ms-vehiculos:${GITHUB_SHA}" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
       - name: Descargar cobertura del job de tests
         uses: actions/download-artifact@v4
