@@ -1,0 +1,20 @@
+# Configuracion de gitleaks del repo
+#
+# Extiende las reglas por defecto (nada se desactiva) y solo permite un falso
+# positivo conocido: la clave de proyecto de SonarCloud (kawyyz_EP2_DOY0101_vehiculos).
+# Esa clave no es un secreto: es publica, va en la URL de sonarcloud.io y en el
+# README, y no da acceso a nada. La confunde con un API key por la forma
+# "projectKey=<texto largo>".
+#
+# Cualquier otro hallazgo SI frena el pipeline.
+
+title = "gitleaks del ms-vehiculos"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "falsos positivos aceptados"
+regexes = [
+  '''kawyyz_EP2_DOY0101_vehiculos''',
+]

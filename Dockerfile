@@ -8,11 +8,23 @@ COPY mvnw pom.xml ./
 RUN chmod +x mvnw && ./mvnw -B -q dependency:go-offline
 
 COPY src/ src/
-# Los tests se ejecutan en el pipeline (job "test"), no aqui
 RUN ./mvnw -B -q package -DskipTests
 
-# ---------- Etapa 2: runtime ----------
-FROM eclipse-temurin:21-jre-alpine
+# ---------- Etapa de pruebas (solo la usa el pipeline) ----------
+# Corre los tests y la puerta de cobertura de JaCoCo dentro del contenedor, con el
+# mismo JDK que construye la app. Si un test falla, el build de esta etapa falla.
+# Uso: docker buildx build --target reporte-tests --output type=local,dest=reporte .
+# Un "docker build ." normal no pasa por aqui: la imagen final no depende de esta etapa.
+FROM build AS test
+RUN ./mvnw -B verify
+
+# Exporta los reportes para subirlos como artefacto del pipeline
+FROM scratch AS reporte-tests
+COPY --from=test /workspace/target/site/jacoco/ /jacoco/
+COPY --from=test /workspace/target/surefire-reports/ /surefire/
+
+# ---------- Etapa final: runtime ----------
+FROM eclipse-temurin:21-jre-alpine AS runtime
 WORKDIR /app
 
 # Actualiza los paquetes del sistema para incorporar parches de seguridad (p. ej. brotli-libs)
