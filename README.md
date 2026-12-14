@@ -134,3 +134,5 @@ intenta conectarse a un MySQL que todavía está inicializando. Los dos tienen h
   mano las versiones de Jackson que sí tenían arreglo y documentamos la que no.
 - La migración a Spring Boot 4 cambia los starters: hay que usar `spring-boot-starter-webmvc` y, en
   los tests de controller, `spring-boot-starter-webmvc-test`.
+
+<!-- demo: PR para mostrar ejecución del pipeline -->
